@@ -11,6 +11,9 @@ import 'package:sembast_web/sembast_web.dart' as sembast_web;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as sqflite_ffi;
+import 'package:flashcard_app/features/grammar/data/models/grammar_model.dart';
+import 'package:flashcard_app/features/grammar/data/models/grammar_example_model.dart';
+import 'package:flashcard_app/features/grammar/data/models/grammar_progress_model.dart';
 
 class LocalDatabase {
   static final LocalDatabase _instance = LocalDatabase._internal();
@@ -24,6 +27,13 @@ class LocalDatabase {
       sembast.stringMapStoreFactory.store('flashcards');
   static final _sembastProgressStore =
       sembast.stringMapStoreFactory.store('user_progress');
+
+  static final _sembastGrammarStore =
+      sembast.stringMapStoreFactory.store('grammar');
+  static final _sembastGrammarExampleStore =
+      sembast.stringMapStoreFactory.store('grammar_examples');
+  static final _sembastGrammarProgressStore =
+      sembast.stringMapStoreFactory.store('grammar_progress');
 
   static bool _initialized = false;
   static bool _isWeb = false;
@@ -96,8 +106,7 @@ class LocalDatabase {
     }
   }
 
-  Future<void> _saveProgressToSharedPrefs(
-      List<UserProgress> progresses) async {
+  Future<void> _saveProgressToSharedPrefs(List<UserProgress> progresses) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final jsonList = progresses.map((p) => p.toJson()).toList();
@@ -176,8 +185,7 @@ class LocalDatabase {
     }
   }
 
-  Future<void> _saveAllProgressToSembast(
-      List<UserProgress> progresses) async {
+  Future<void> _saveAllProgressToSembast(List<UserProgress> progresses) async {
     try {
       final db = await _getSembastDb();
       await db.transaction((txn) async {
@@ -216,7 +224,7 @@ class LocalDatabase {
 
     return await sqflite.openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
       onOpen: (db) async {
@@ -767,8 +775,7 @@ class LocalDatabase {
         whereArgs.addAll(List.filled(8, '%$lowerQuery%'));
       }
 
-      final whereClause =
-          conditions.isNotEmpty ? conditions.join(' AND ') : '';
+      final whereClause = conditions.isNotEmpty ? conditions.join(' AND ') : '';
 
       String sortColumn = 'id';
       switch (sortBy) {
@@ -894,8 +901,8 @@ class LocalDatabase {
       final types = splitList(jpDetailType);
       if (types.isNotEmpty) {
         cards = cards
-            .where((c) =>
-                c.jpDetailType != null && types.contains(c.jpDetailType))
+            .where(
+                (c) => c.jpDetailType != null && types.contains(c.jpDetailType))
             .toList();
       }
       final statuses = splitList(studyStatus);
@@ -965,8 +972,7 @@ class LocalDatabase {
         whereArgs.addAll(List.filled(8, '%$lowerQuery%'));
       }
 
-      final whereClause =
-          conditions.isNotEmpty ? conditions.join(' AND ') : '';
+      final whereClause = conditions.isNotEmpty ? conditions.join(' AND ') : '';
 
       final result = await db.rawQuery(
           'SELECT COUNT(*) as count FROM flashcards_local '
@@ -1003,8 +1009,7 @@ class LocalDatabase {
     }
   }
 
-  Future<UserProgress?> getUserProgressByFlashcardId(
-      String flashcardId) async {
+  Future<UserProgress?> getUserProgressByFlashcardId(String flashcardId) async {
     if (_useSembast) {
       final all = await _getAllProgressFromSembast();
       try {
@@ -1319,13 +1324,73 @@ class LocalDatabase {
         'CREATE INDEX idx_user_progress_local_flashcard_id ON user_progress_local(flashcard_id)');
     await db.execute(
         'CREATE INDEX idx_user_progress_local_study_status ON user_progress_local(study_status)');
-    await db.execute(
-        'CREATE INDEX idx_vietnamese ON flashcards_local(vietnamese)');
+    await db
+        .execute('CREATE INDEX idx_vietnamese ON flashcards_local(vietnamese)');
     await db.execute('CREATE INDEX idx_english ON flashcards_local(english)');
     await db.execute('CREATE INDEX idx_jp_level ON flashcards_local(jp_level)');
     await db.execute('CREATE INDEX idx_topic ON flashcards_local(topic)');
 
     print('✅ Local database created with user_progress table');
+
+    // GRAMMAR
+    await db.execute('''
+  CREATE TABLE grammar_local (
+    grammar_id TEXT PRIMARY KEY,
+    jlpt_level TEXT,
+    deck_lesson TEXT,
+    complexity TEXT,
+    register TEXT,
+    grammar_pattern TEXT NOT NULL,
+    meaning_vi TEXT,
+    meaning_en TEXT,
+    connection_rules TEXT,
+    usage_and_nuance TEXT,
+    application_notes TEXT,
+    similar_grammar TEXT,
+    tags TEXT,
+    examples TEXT,
+    source_note TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )
+''');
+
+    await db.execute('''
+  CREATE TABLE grammar_examples_local (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    grammar_id TEXT NOT NULL,
+    jp TEXT NOT NULL,
+    reading TEXT,
+    vi TEXT,
+    en TEXT,
+    note TEXT,
+    difficulty TEXT,
+    example_type TEXT,
+    sort_order INTEGER DEFAULT 0,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )
+''');
+
+    await db.execute('''
+  CREATE TABLE grammar_progress_local (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    grammar_id TEXT NOT NULL,
+    study_status TEXT DEFAULT 'new',
+    srs_interval INTEGER DEFAULT 0,
+    srs_ease_factor REAL DEFAULT 2.5,
+    srs_next_review TEXT,
+    force_downgrade_at TEXT,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(grammar_id)
+  )
+''');
+
+    await db.execute(
+        'CREATE INDEX idx_grammar_local_jlpt ON grammar_local(jlpt_level)');
+    await db.execute(
+        'CREATE INDEX idx_grammar_examples_local_grammar_id ON grammar_examples_local(grammar_id)');
   }
 
   Future<void> _onUpgrade(
@@ -1371,5 +1436,369 @@ class LocalDatabase {
         } catch (_) {}
       }
     }
+    if (oldVersion < 4) {
+      // Tạo 3 bảng grammar nếu chưa có
+      await db.execute('''
+    CREATE TABLE IF NOT EXISTS grammar_local (
+      grammar_id TEXT PRIMARY KEY,
+      jlpt_level TEXT,
+      deck_lesson TEXT,
+      complexity TEXT,
+      register TEXT,
+      grammar_pattern TEXT NOT NULL,
+      meaning_vi TEXT,
+      meaning_en TEXT,
+      connection_rules TEXT,
+      usage_and_nuance TEXT,
+      application_notes TEXT,
+      similar_grammar TEXT,
+      tags TEXT,
+      examples TEXT,
+      source_note TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  ''');
+      await db.execute('''
+    CREATE TABLE IF NOT EXISTS grammar_examples_local (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      grammar_id TEXT NOT NULL,
+      jp TEXT NOT NULL,
+      reading TEXT,
+      vi TEXT,
+      en TEXT,
+      note TEXT,
+      difficulty TEXT,
+      example_type TEXT,
+      sort_order INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  ''');
+      await db.execute('''
+    CREATE TABLE IF NOT EXISTS grammar_progress_local (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      grammar_id TEXT NOT NULL,
+      study_status TEXT DEFAULT 'new',
+      srs_interval INTEGER DEFAULT 0,
+      srs_ease_factor REAL DEFAULT 2.5,
+      srs_next_review TEXT,
+      force_downgrade_at TEXT,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(grammar_id)
+    )
+  ''');
+    }
+  }
+
+  // ============================================================
+// GRAMMAR CRUD (hỗ trợ cả SQLite + Sembast)
+// ============================================================
+
+  // ============================================================
+  // GRAMMAR CRUD
+  // ============================================================
+
+  Future<List<Grammar>> getAllGrammar() async {
+    if (_useSembast) {
+      try {
+        final db = await _getSembastDb();
+        final records = await _sembastGrammarStore.find(db);
+        return records.map((s) {
+          final map = Map<String, dynamic>.from(s.value);
+          return Grammar.fromJson(map);
+        }).toList();
+      } catch (e) {
+        print('❌ Error loading grammar from IndexedDB: $e');
+        return [];
+      }
+    }
+
+    if (_useSharedPrefs) return [];
+    try {
+      final db = await database;
+      final maps = await db.query('grammar_local', orderBy: 'grammar_id ASC');
+      return maps.map((m) => Grammar.fromJson(m)).toList();
+    } catch (e) {
+      print('❌ Error loading grammar: $e');
+      return [];
+    }
+  }
+
+  Future<void> deleteAllGrammar() async {
+    if (_useSembast) {
+      final db = await _getSembastDb();
+      await _sembastGrammarStore.delete(db);
+      await _sembastGrammarExampleStore.delete(db);
+      print('✅ Deleted all grammar + examples from IndexedDB');
+      return;
+    }
+
+    if (_useSharedPrefs) return;
+    final db = await database;
+    await db.delete('grammar_local');
+    await db.delete('grammar_examples_local');
+    print('✅ Deleted all grammar + examples from SQLite');
+  }
+
+  Future<int> insertMultipleGrammar(List<Grammar> grammars) async {
+    if (grammars.isEmpty) return 0;
+
+    if (_useSembast) {
+      try {
+        final db = await _getSembastDb();
+        await db.transaction((txn) async {
+          for (final g in grammars) {
+            await _sembastGrammarStore.record(g.grammarId).put(txn, g.toJson());
+          }
+        });
+        print('✅ Inserted ${grammars.length} grammar to IndexedDB');
+        return grammars.length;
+      } catch (e) {
+        print('❌ Error inserting grammar to IndexedDB: $e');
+        return 0;
+      }
+    }
+
+    if (_useSharedPrefs) return 0;
+    final db = await database;
+    int count = 0;
+    await db.transaction((txn) async {
+      for (final g in grammars) {
+        try {
+          await txn.insert(
+            'grammar_local',
+            g.toJson(),
+            conflictAlgorithm: sqflite.ConflictAlgorithm.replace,
+          );
+          count++;
+        } catch (e) {
+          print('❌ Failed to insert grammar ${g.grammarId}: $e');
+        }
+      }
+    });
+    print('✅ Inserted $count grammar to SQLite');
+    return count;
+  }
+
+  Future<List<GrammarExample>> getExamplesForGrammar(String grammarId) async {
+    if (_useSembast) {
+      final db = await _getSembastDb();
+      final records = await _sembastGrammarExampleStore.find(db);
+      final list = records
+          .map((s) =>
+              GrammarExample.fromJson(Map<String, dynamic>.from(s.value)))
+          .where((e) => e.grammarId == grammarId)
+          .toList();
+      list.sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+      return list;
+    }
+
+    if (_useSharedPrefs) return [];
+    try {
+      final db = await database;
+      final maps = await db.query(
+        'grammar_examples_local',
+        where: 'grammar_id = ?',
+        whereArgs: [grammarId],
+        orderBy: 'sort_order ASC, id ASC',
+      );
+      return maps.map((m) => GrammarExample.fromJson(m)).toList();
+    } catch (e) {
+      print('❌ Error loading examples: $e');
+      return [];
+    }
+  }
+
+  Future<int> insertMultipleGrammarExamples(
+      List<GrammarExample> examples) async {
+    if (examples.isEmpty) return 0;
+
+    if (_useSembast) {
+      try {
+        final db = await _getSembastDb();
+        await db.transaction((txn) async {
+          for (var i = 0; i < examples.length; i++) {
+            final ex = examples[i];
+            final key = '${ex.grammarId}_${i + 1}';
+            final data = ex.toJson();
+            data['id'] = i + 1;
+            await _sembastGrammarExampleStore.record(key).put(txn, data);
+          }
+        });
+        print('✅ Inserted ${examples.length} examples to IndexedDB');
+        return examples.length;
+      } catch (e) {
+        print('❌ Error inserting examples to IndexedDB: $e');
+        return 0;
+      }
+    }
+
+    if (_useSharedPrefs) return 0;
+    final db = await database;
+    int count = 0;
+    await db.transaction((txn) async {
+      for (final ex in examples) {
+        try {
+          final data = ex.toJson();
+          data.remove('id');
+          await txn.insert('grammar_examples_local', data);
+          count++;
+        } catch (e) {
+          print('❌ Failed to insert example for ${ex.grammarId}: $e');
+        }
+      }
+    });
+    print('✅ Inserted $count examples to SQLite');
+    return count;
+  }
+
+  Future<int> countGrammar() async {
+    if (_useSembast) {
+      final db = await _getSembastDb();
+      return await _sembastGrammarStore.count(db);
+    }
+
+    if (_useSharedPrefs) return 0;
+    try {
+      final db = await database;
+      final result =
+          await db.rawQuery('SELECT COUNT(*) as c FROM grammar_local');
+      return sqflite.Sqflite.firstIntValue(result) ?? 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  // ----- GRAMMAR PROGRESS -----
+
+  Future<List<GrammarProgress>> getAllGrammarProgress() async {
+    if (_useSembast) {
+      final db = await _getSembastDb();
+      final records = await _sembastGrammarProgressStore.find(db);
+      return records
+          .map((s) =>
+              GrammarProgress.fromJson(Map<String, dynamic>.from(s.value)))
+          .toList();
+    }
+
+    if (_useSharedPrefs) return [];
+    try {
+      final db = await database;
+      final maps = await db.query('grammar_progress_local');
+      return maps.map((m) => GrammarProgress.fromJson(m)).toList();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  Future<GrammarProgress?> getGrammarProgressById(String grammarId) async {
+    if (_useSembast) {
+      final db = await _getSembastDb();
+      final record =
+          await _sembastGrammarProgressStore.record(grammarId).get(db);
+      if (record == null) return null;
+      return GrammarProgress.fromJson(Map<String, dynamic>.from(record));
+    }
+
+    if (_useSharedPrefs) return null;
+    try {
+      final db = await database;
+      final maps = await db.query(
+        'grammar_progress_local',
+        where: 'grammar_id = ?',
+        whereArgs: [grammarId],
+      );
+      if (maps.isEmpty) return null;
+      return GrammarProgress.fromJson(maps.first);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  Future<void> upsertGrammarProgress(GrammarProgress progress) async {
+    if (_useSembast) {
+      final db = await _getSembastDb();
+      await _sembastGrammarProgressStore
+          .record(progress.grammarId)
+          .put(db, progress.toJson());
+      return;
+    }
+
+    if (_useSharedPrefs) return;
+    final db = await database;
+    await db.insert(
+      'grammar_progress_local',
+      progress.toJson(),
+      conflictAlgorithm: sqflite.ConflictAlgorithm.replace,
+    );
+  }
+  // ============================================================
+// SAVE ALL GRAMMAR (xoá cũ + insert mới, dùng khi Download từ Supabase)
+// ============================================================
+
+  Future<void> saveAllGrammar(List<Grammar> grammars) async {
+    if (_useSembast) {
+      // Web (IndexedDB)
+      final db = await _getSembastDb();
+      await db.transaction((txn) async {
+        // Xoá toàn bộ grammar cũ
+        await _sembastGrammarStore.delete(txn);
+        // Insert grammar mới
+        for (final g in grammars) {
+          await _sembastGrammarStore.record(g.grammarId).put(txn, g.toJson());
+        }
+      });
+      print('✅ Saved ${grammars.length} grammar to IndexedDB');
+      return;
+    }
+
+    if (_useSharedPrefs) return;
+
+    // SQLite (mobile/desktop)
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('grammar_local');
+      for (final g in grammars) {
+        await txn.insert(
+          'grammar_local',
+          g.toJson(),
+          conflictAlgorithm: sqflite.ConflictAlgorithm.replace,
+        );
+      }
+    });
+    print('✅ Saved ${grammars.length} grammar to SQLite');
+  }
+
+  Future<void> saveAllGrammarExamples(List<GrammarExample> examples) async {
+    if (_useSembast) {
+      final db = await _getSembastDb();
+      await db.transaction((txn) async {
+        await _sembastGrammarExampleStore.delete(txn);
+        for (var i = 0; i < examples.length; i++) {
+          final ex = examples[i];
+          final key = '${ex.grammarId}_${i + 1}';
+          final data = ex.toJson();
+          data['id'] = i + 1;
+          await _sembastGrammarExampleStore.record(key).put(txn, data);
+        }
+      });
+      print('✅ Saved ${examples.length} examples to IndexedDB');
+      return;
+    }
+
+    if (_useSharedPrefs) return;
+
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('grammar_examples_local');
+      for (final ex in examples) {
+        final data = ex.toJson();
+        data.remove('id'); // AUTOINCREMENT
+        await txn.insert('grammar_examples_local', data);
+      }
+    });
+    print('✅ Saved ${examples.length} examples to SQLite');
   }
 }

@@ -7,6 +7,7 @@ import 'package:flashcard_app/features/flashcard/data/models/user_progress_model
 import 'package:flashcard_app/features/flashcard/data/services/excel_export_service.dart';
 import 'package:flashcard_app/features/flashcard/presentation/widgets/color_picker_dialog.dart';
 import 'package:flashcard_app/features/flashcard/presentation/widgets/login_dialog.dart';
+import 'package:flashcard_app/features/grammar/presentation/pages/grammar_list_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flashcard_app/core/database/local_database.dart';
@@ -245,7 +246,6 @@ class _FlashcardListPageState extends ConsumerState<FlashcardListPage> {
   };
 
   @override
-  @override
   void initState() {
     super.initState();
 
@@ -299,6 +299,15 @@ class _FlashcardListPageState extends ConsumerState<FlashcardListPage> {
         });
       });
     });
+  }
+
+  void _openGrammarPage() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const GrammarListPage(),
+      ),
+    );
   }
 
 // ==================== HÀM LOAD SELECTED FILTERS AN TOÀN ====================
@@ -1258,6 +1267,12 @@ class _FlashcardListPageState extends ConsumerState<FlashcardListPage> {
             icon: const Icon(Icons.settings),
             onPressed: () => _showUnifiedSettings(context),
             tooltip: 'Settings',
+          ),
+
+          IconButton(
+            icon: const Icon(Icons.menu_book),
+            tooltip: 'Grammar',
+            onPressed: _openGrammarPage,
           ),
 
           // 2. Filter & Search

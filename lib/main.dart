@@ -11,7 +11,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 2. Local Database
   try {
     print('🚀 Initializing Local Database...');
     LocalDatabase.initialize();
@@ -20,23 +19,11 @@ void main() async {
     print('⚠️ Local Database warning: $e');
   }
 
-  // 1. Supabase
-  try {
-    print('🚀 Initializing Supabase...');
-    await SupabaseConfig.initialize();
-    SupabaseConfig.client.auth.onAuthStateChange.listen(
-      (data) {
-        // Xử lý khi có mạng
-      },
-      onError: (error, stackTrace) {
-        // Bỏ qua lỗi mạng, app vẫn chạy bình thường với dữ liệu offline
-        print('⚠️ Auth network error (offline mode): $error');
-      },
-    );
-    print('✅ Supabase initialized successfully!');
-  } catch (e) {
-    print('❌ Failed to initialize Supabase: $e');
-  }
+  // 2. QUAN TRỌNG: Chạy ứng dụng trước, không chờ Supabase
+  runApp(const ProviderScope(child: MyApp()));
+
+  // 3. Supabase khởi tạo bất đồng bộ, thất bại cũng không ảnh hưởng giao diện
+  _initSupabaseInBackground();
 
   // 3. Migrate localStorage -> IndexedDB (chỉ trên Web, chạy 1 lần)
   if (kIsWeb) {
@@ -50,6 +37,26 @@ void main() async {
   }
 
   runApp(const ProviderScope(child: MyApp()));
+}
+
+Future<void> _initSupabaseInBackground() async {
+  try {
+    await SupabaseConfig.initialize().timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {
+        print('⚠️ Supabase init timeout, running in offline mode');
+        return;
+      },
+    );
+    SupabaseConfig.client.auth.onAuthStateChange.listen(
+      (data) {},
+      onError: (error, stackTrace) {
+        print('⚠️ Auth error (offline): $error');
+      },
+    );
+  } catch (e) {
+    print('⚠️ Supabase init failed, offline mode: $e');
+  }
 }
 
 class MyApp extends ConsumerWidget {
