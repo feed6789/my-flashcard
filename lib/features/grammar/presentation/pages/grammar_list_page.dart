@@ -7,6 +7,7 @@ import 'package:flashcard_app/config/supabase_config.dart';
 import 'package:flashcard_app/features/grammar/data/datasources/grammar_supabase_source.dart';
 import 'package:flashcard_app/features/grammar/data/models/grammar_example_model.dart';
 import 'package:flashcard_app/features/grammar/data/models/grammar_progress_model.dart';
+import 'package:flashcard_app/features/grammar/presentation/pages/grammar_study_page.dart';
 
 class GrammarListPage extends StatefulWidget {
   const GrammarListPage({super.key});
@@ -241,6 +242,20 @@ class _GrammarListPageState extends State<GrammarListPage> {
                 ),
               ],
             ),
+          IconButton(
+            icon: const Icon(Icons.school),
+            tooltip: 'Study Grammar',
+            onPressed: _grammars.isEmpty
+                ? null
+                : () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => GrammarStudyPage(grammars: _grammars),
+                      ),
+                    ).then((_) => _loadGrammars());
+                  },
+          ),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(100),
