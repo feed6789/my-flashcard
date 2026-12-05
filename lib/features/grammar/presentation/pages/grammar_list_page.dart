@@ -22,6 +22,10 @@ class _GrammarListPageState extends State<GrammarListPage> {
   String _searchQuery = '';
   String? _selectedLevel;
   bool _isDownloading = false;
+  Set<String> _selectedStatuses = {'new', 'learning', 'reviewing', 'mastered'};
+  Map<String, String> _progressCache = {}; // grammarId → studyStatus
+  Set<String> _selectedTags = {}; // Tag đang chọn
+  List<String> _allAvailableTags = []; // Tất cả tag có trong data
 
   @override
   void initState() {
@@ -32,9 +36,29 @@ class _GrammarListPageState extends State<GrammarListPage> {
   Future<void> _loadGrammars() async {
     setState(() => _loading = true);
     try {
-      final all = await LocalDatabase().getAllGrammar();
+      final localDb = LocalDatabase();
+      final all = await localDb.getAllGrammar();
+      final progressList = await localDb.getAllGrammarProgress();
+
+      // Build progress cache
+      final cache = <String, String>{};
+      for (final p in progressList) {
+        cache[p.grammarId] = p.studyStatus;
+      }
+
+      // ⭐ Build tag list từ tất cả grammar
+      final tagSet = <String>{};
+      for (final g in all) {
+        for (final t in g.tagList) {
+          if (t.isNotEmpty) tagSet.add(t.trim());
+        }
+      }
+      final sortedTags = tagSet.toList()..sort();
+
       setState(() {
         _grammars = all;
+        _progressCache = cache;
+        _allAvailableTags = sortedTags;
         _loading = false;
       });
     } catch (e) {
@@ -43,11 +67,39 @@ class _GrammarListPageState extends State<GrammarListPage> {
     }
   }
 
+  int get _activeFilterCount {
+    int count = 0;
+    if (_selectedLevel != null) count++;
+    if (_selectedStatuses.length < 4) count++;
+    if (_selectedTags.isNotEmpty) count += _selectedTags.length;
+    return count;
+  }
+
   List<Grammar> get _filtered {
     var list = _grammars;
+
+    // Filter JLPT
     if (_selectedLevel != null) {
       list = list.where((g) => g.jlptLevel == _selectedLevel).toList();
     }
+
+    // Filter Status
+    if (_selectedStatuses.length < 4) {
+      list = list.where((g) {
+        final status = _progressCache[g.grammarId] ?? 'new';
+        return _selectedStatuses.contains(status);
+      }).toList();
+    }
+
+    // ⭐ Filter Tag (OR: card có BẤT KỲ tag nào trong _selectedTags)
+    if (_selectedTags.isNotEmpty) {
+      list = list.where((g) {
+        final cardTags = g.tagList;
+        return cardTags.any((t) => _selectedTags.contains(t.trim()));
+      }).toList();
+    }
+
+    // Search
     if (_searchQuery.isNotEmpty) {
       final q = _searchQuery.toLowerCase();
       list = list
@@ -57,6 +109,7 @@ class _GrammarListPageState extends State<GrammarListPage> {
               (g.meaningEn?.toLowerCase().contains(q) ?? false))
           .toList();
     }
+
     return list;
   }
 
@@ -184,6 +237,254 @@ class _GrammarListPageState extends State<GrammarListPage> {
     }
   }
 
+  Widget _summaryChip(String label, VoidCallback onDelete) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: Chip(
+        label: Text(label, style: const TextStyle(fontSize: 11)),
+        onDeleted: onDelete,
+        deleteIcon: const Icon(Icons.close, size: 14),
+        visualDensity: VisualDensity.compact,
+        padding: EdgeInsets.zero,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
+  }
+
+  void _showFilterDialog() {
+    // Tạo bản sao tạm để user chọn, chỉ apply khi bấm Apply
+    String? tempLevel = _selectedLevel;
+    Set<String> tempStatuses = Set.from(_selectedStatuses);
+    Set<String> tempTags = Set.from(_selectedTags);
+
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return Dialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.85,
+                  maxWidth: MediaQuery.of(context).size.width * 0.9,
+                ),
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.filter_list,
+                            color: Theme.of(context).primaryColor),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'Bộ lọc',
+                          style: TextStyle(
+                              fontSize: 20, fontWeight: FontWeight.bold),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                      ],
+                    ),
+                    const Divider(),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // ---- JLPT ----
+                            const Text('📊 JLPT Level',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 14)),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              children:
+                                  ['N5', 'N4', 'N3', 'N2', 'N1'].map((lvl) {
+                                final sel = tempLevel == lvl;
+                                return FilterChip(
+                                  label: Text(lvl),
+                                  selected: sel,
+                                  onSelected: (_) {
+                                    setDialogState(() {
+                                      tempLevel = sel ? null : lvl;
+                                    });
+                                  },
+                                );
+                              }).toList(),
+                            ),
+                            const SizedBox(height: 16),
+
+                            // ---- STATUS ----
+                            const Text('📖 Status',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 14)),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                // All chip
+                                FilterChip(
+                                  label: const Text('All'),
+                                  selected: tempStatuses.length == 4,
+                                  onSelected: (_) {
+                                    setDialogState(() {
+                                      if (tempStatuses.length == 4) {
+                                        tempStatuses.clear();
+                                      } else {
+                                        tempStatuses = {
+                                          'new',
+                                          'learning',
+                                          'reviewing',
+                                          'mastered'
+                                        };
+                                      }
+                                    });
+                                  },
+                                ),
+                                ...['new', 'learning', 'reviewing', 'mastered']
+                                    .map((status) {
+                                  final sel = tempStatuses.contains(status);
+                                  final labels = {
+                                    'new': '🆕 New',
+                                    'learning': '📖 Learning',
+                                    'reviewing': '🔄 Reviewing',
+                                    'mastered': '⭐ Mastered',
+                                  };
+                                  return FilterChip(
+                                    label: Text(labels[status] ?? status),
+                                    selected: sel,
+                                    onSelected: (_) {
+                                      setDialogState(() {
+                                        if (sel) {
+                                          tempStatuses.remove(status);
+                                        } else {
+                                          tempStatuses.add(status);
+                                        }
+                                      });
+                                    },
+                                  );
+                                }),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+
+                            // ---- TAGS ----
+                            if (_allAvailableTags.isNotEmpty) ...[
+                              Row(
+                                children: [
+                                  const Text('🏷️ Tags',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14)),
+                                  const Spacer(),
+                                  if (tempTags.isNotEmpty)
+                                    TextButton(
+                                      onPressed: () {
+                                        setDialogState(() => tempTags.clear());
+                                      },
+                                      style: TextButton.styleFrom(
+                                        padding: EdgeInsets.zero,
+                                        minimumSize: Size.zero,
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      child: const Text('Clear',
+                                          style: TextStyle(fontSize: 12)),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: _allAvailableTags.map((tag) {
+                                  final sel = tempTags.contains(tag);
+                                  return FilterChip(
+                                    label: Text(tag,
+                                        style: const TextStyle(fontSize: 12)),
+                                    selected: sel,
+                                    onSelected: (_) {
+                                      setDialogState(() {
+                                        if (sel) {
+                                          tempTags.remove(tag);
+                                        } else {
+                                          tempTags.add(tag);
+                                        }
+                                      });
+                                    },
+                                  );
+                                }).toList(),
+                              ),
+                            ] else
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 8),
+                                child: Text(
+                                  'Chưa có tag nào trong dữ liệu',
+                                  style: TextStyle(
+                                      fontSize: 12, color: Colors.grey),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const Divider(),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: () {
+                            setDialogState(() {
+                              tempLevel = null;
+                              tempStatuses = {
+                                'new',
+                                'learning',
+                                'reviewing',
+                                'mastered'
+                              };
+                              tempTags.clear();
+                            });
+                          },
+                          child: const Text('Reset'),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Cancel'),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton(
+                          onPressed: () {
+                            setState(() {
+                              _selectedLevel = tempLevel;
+                              _selectedStatuses = tempStatuses;
+                              _selectedTags = tempTags;
+                            });
+                            Navigator.pop(ctx);
+                          },
+                          child: const Text('Apply'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -191,109 +492,130 @@ class _GrammarListPageState extends State<GrammarListPage> {
         title: const Text('Grammar'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
-          if (_isDownloading)
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
+          // Filter icon với badge
+          Stack(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.filter_list),
+                tooltip: 'Bộ lọc',
+                onPressed: _showFilterDialog,
               ),
-            )
-          else
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.more_vert),
-              onSelected: (v) {
-                if (v == 'download') _downloadFromSupabase();
-                if (v == 'import') _import();
-                if (v == 'delete_all') _confirmDeleteAll();
-              },
-              itemBuilder: (_) => [
-                const PopupMenuItem(
-                  value: 'download',
-                  child: Row(
-                    children: [
-                      Icon(Icons.cloud_download, color: Colors.blue, size: 20),
-                      SizedBox(width: 12),
-                      Text('Download from Server'),
-                    ],
+              if (_activeFilterCount > 0)
+                Positioned(
+                  right: 6,
+                  top: 6,
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: const BoxDecoration(
+                      color: Colors.red,
+                      shape: BoxShape.circle,
+                    ),
+                    constraints:
+                        const BoxConstraints(minWidth: 18, minHeight: 18),
+                    child: Text(
+                      '$_activeFilterCount',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
                   ),
                 ),
-                const PopupMenuItem(
-                  value: 'import',
-                  child: Row(
-                    children: [
-                      Icon(Icons.upload_file, color: Colors.green, size: 20),
-                      SizedBox(width: 12),
-                      Text('Import Excel'),
-                    ],
+            ],
+          ),
+          // Download
+          _isDownloading
+              ? const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
+                )
+              : IconButton(
+                  icon: const Icon(Icons.cloud_download),
+                  tooltip: 'Download from Server',
+                  onPressed: _downloadFromSupabase,
                 ),
-                const PopupMenuDivider(),
-                const PopupMenuItem(
-                  value: 'delete_all',
-                  child: Row(
-                    children: [
-                      Icon(Icons.delete_sweep, color: Colors.red, size: 20),
-                      SizedBox(width: 12),
-                      Text('Delete All', style: TextStyle(color: Colors.red)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+          // Import
+          IconButton(
+            icon: const Icon(Icons.upload_file),
+            tooltip: 'Import Excel',
+            onPressed: _isDownloading ? null : _import,
+          ),
+          // Study
           IconButton(
             icon: const Icon(Icons.school),
             tooltip: 'Study Grammar',
-            onPressed: _grammars.isEmpty
+            onPressed: _filtered.isEmpty
                 ? null
                 : () {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (_) => GrammarStudyPage(grammars: _grammars),
+                        builder: (_) => GrammarStudyPage(grammars: _filtered),
                       ),
                     ).then((_) => _loadGrammars());
                   },
           ),
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(100),
+          preferredSize: const Size.fromHeight(90),
           child: Padding(
-            padding: const EdgeInsets.all(8.0),
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
             child: Column(
               children: [
                 TextField(
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: 'Tìm grammar...',
-                    prefixIcon: Icon(Icons.search),
+                    prefixIcon: const Icon(Icons.search),
                     filled: true,
+                    fillColor: Colors.white,
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.all(Radius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
                     ),
                     isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
                   ),
                   onChanged: (v) => setState(() => _searchQuery = v),
                 ),
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: ['N5', 'N4', 'N3', 'N2', 'N1'].map((lvl) {
-                      final sel = _selectedLevel == lvl;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: FilterChip(
-                          label: Text(lvl),
-                          selected: sel,
-                          onSelected: (_) {
-                            setState(() => _selectedLevel = sel ? null : lvl);
-                          },
-                        ),
-                      );
-                    }).toList(),
+                // Chip tóm tắt filter đang bật
+                if (_activeFilterCount > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: SizedBox(
+                      height: 26,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          if (_selectedLevel != null)
+                            _summaryChip(
+                              'JLPT: ${_selectedLevel!}',
+                              () => setState(() => _selectedLevel = null),
+                            ),
+                          if (_selectedStatuses.length < 4)
+                            _summaryChip(
+                              'Status: ${_selectedStatuses.length}/4',
+                              () => setState(() => _selectedStatuses = {
+                                    'new',
+                                    'learning',
+                                    'reviewing',
+                                    'mastered'
+                                  }),
+                            ),
+                          if (_selectedTags.isNotEmpty)
+                            _summaryChip(
+                              'Tags: ${_selectedTags.length}',
+                              () => setState(() => _selectedTags.clear()),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -322,6 +644,20 @@ class _GrammarListPageState extends State<GrammarListPage> {
                   itemCount: _filtered.length,
                   itemBuilder: (context, i) {
                     final g = _filtered[i];
+                    final status = _progressCache[g.grammarId] ?? 'new';
+                    final statusLabels = {
+                      'new': '🆕',
+                      'learning': '📖',
+                      'reviewing': '🔄',
+                      'mastered': '⭐',
+                    };
+                    final statusColors = {
+                      'new': Colors.grey,
+                      'learning': Colors.orange,
+                      'reviewing': Colors.blue,
+                      'mastered': Colors.green,
+                    };
+
                     return Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
@@ -347,14 +683,42 @@ class _GrammarListPageState extends State<GrammarListPage> {
                               ),
                           ],
                         ),
-                        trailing: const Icon(Icons.chevron_right),
+                        trailing: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            // Status chip
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: statusColors[status]?.withOpacity(0.15),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: statusColors[status] ?? Colors.grey,
+                                  width: 1,
+                                ),
+                              ),
+                              child: Text(
+                                '${statusLabels[status]} ${status}',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  color: statusColors[status],
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            const Icon(Icons.chevron_right, size: 16),
+                          ],
+                        ),
                         onTap: () {
                           Navigator.push(
                             context,
                             MaterialPageRoute(
                               builder: (_) => GrammarDetailPage(grammar: g),
                             ),
-                          );
+                          ).then((_) =>
+                              _loadGrammars()); // reload status sau khi học
                         },
                       ),
                     );
