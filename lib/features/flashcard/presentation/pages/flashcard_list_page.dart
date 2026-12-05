@@ -163,8 +163,7 @@ class FlashcardListPage extends ConsumerStatefulWidget {
   ConsumerState<FlashcardListPage> createState() => _FlashcardListPageState();
 }
 
-class _FlashcardListPageState extends ConsumerState<FlashcardListPage>
-    with WidgetsBindingObserver {
+class _FlashcardListPageState extends ConsumerState<FlashcardListPage> {
   // Controllers
   final _formKey = GlobalKey<FormState>();
   final _searchController = TextEditingController();
@@ -250,7 +249,6 @@ class _FlashcardListPageState extends ConsumerState<FlashcardListPage>
   void initState() {
     super.initState();
 
-    WidgetsBinding.instance.addObserver(this);
     _searchController.addListener(() {
       if (_searchController.text.isNotEmpty) {
         _performSearch(_searchController.text, _searchField);
@@ -413,28 +411,7 @@ class _FlashcardListPageState extends ConsumerState<FlashcardListPage>
     _cnLevelController.dispose();
     _exampleSentenceController.dispose();
     _contextNoteController.dispose();
-    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
-  }
-
-  DateTime? _lastResumeSync;
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    super.didChangeAppLifecycleState(state);
-
-    if (state == AppLifecycleState.resumed) {
-      if (SupabaseConfig.isAuthenticated) {
-        // Tránh sync quá dày (chỉ sync nếu > 30 giây kể từ lần trước)
-        final now = DateTime.now();
-        if (_lastResumeSync == null ||
-            now.difference(_lastResumeSync!).inSeconds > 30) {
-          _lastResumeSync = now;
-          print('🔄 App resumed → sync progress');
-          _syncStudyStatus();
-        }
-      }
-    }
   }
 
   void _onScroll() {

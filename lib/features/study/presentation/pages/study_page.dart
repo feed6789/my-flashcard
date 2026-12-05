@@ -125,7 +125,9 @@ class _StudyPageState extends ConsumerState<StudyPage> {
   List<Flashcard> _displayCards = [];
 
   // Shuffle
+  // Shuffle
   bool _isShuffled = false;
+  List<Flashcard>? _shuffledCards; // ⭐ THÊM: lưu list đã xáo
 
   // Filter status
   final Map<String, bool> _statusFilters = {
@@ -153,6 +155,7 @@ class _StudyPageState extends ConsumerState<StudyPage> {
   final AudioPlayer _audioPlayer = AudioPlayer();
   bool _isTtsPlaying = false;
   String _currentLanguage = 'ja';
+  // Shuffle
 
   // Language codes
   final Map<String, String> _languageCodes = {
@@ -185,6 +188,8 @@ class _StudyPageState extends ConsumerState<StudyPage> {
 
     _isDisposed = false;
 
+    _initTts();
+
     // Load settings
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_isDisposed && mounted) {
@@ -208,14 +213,55 @@ class _StudyPageState extends ConsumerState<StudyPage> {
 
   Future<void> _initTts() async {
     try {
-      // Cài đặt ngôn ngữ mặc định
+      // ⭐ KIỂM TRA voice có sẵn không (đặc biệt trên Web)
+      final voices = await _flutterTts.getVoices;
+      print('🔊 Available voices: ${voices is List ? voices.length : 0}');
+
+      bool hasJapanese = false;
+      bool hasEnglish = false;
+
+      if (voices is List) {
+        for (final v in voices) {
+          if (v is Map) {
+            final locale = v['locale']?.toString() ?? '';
+            if (locale.startsWith('ja')) hasJapanese = true;
+            if (locale.startsWith('en')) hasEnglish = true;
+          }
+        }
+      }
+
+      // Chọn ngôn ngữ phù hợp
       final lang = _languageCodes['ja'] ?? 'ja-JP';
-      await _flutterTts.setLanguage(lang);
+      if (hasJapanese) {
+        await _flutterTts.setLanguage(lang);
+        print('✅ TTS set to Japanese: $lang');
+      } else if (hasEnglish) {
+        await _flutterTts.setLanguage('en-US');
+        print('⚠️ No Japanese voice, fallback to English');
+      } else {
+        print('⚠️ No matching voice available, TTS may not work');
+      }
+
       await _flutterTts.setSpeechRate(0.5);
       await _flutterTts.setPitch(1.0);
       await _flutterTts.setVolume(1.0);
 
-      // Cài đặt audio player
+      // ⭐ Gán callback để biết TTS phát xong
+      _flutterTts.setCompletionHandler(() {
+        print('🔊 TTS completed');
+        if (mounted) {
+          setState(() => _isTtsPlaying = false);
+        }
+      });
+
+      _flutterTts.setErrorHandler((msg) {
+        print('❌ TTS error: $msg');
+        if (mounted) {
+          setState(() => _isTtsPlaying = false);
+        }
+      });
+
+      // Audio player
       await _audioPlayer.setReleaseMode(ReleaseMode.stop);
 
       print('✅ TTS initialized successfully');
@@ -246,6 +292,7 @@ class _StudyPageState extends ConsumerState<StudyPage> {
         setState(() {
           _displayCards = List<Flashcard>.from(filteredCards);
           _isShuffled = false;
+          _shuffledCards = null;
           _currentIndex = 0;
         });
       }
@@ -273,42 +320,38 @@ class _StudyPageState extends ConsumerState<StudyPage> {
   // ==================== GET CURRENT CARDS ====================
 
   List<Flashcard> get _currentCards {
-    // Kiểm tra xem có status nào được chọn không
+    // Lọc theo status trước
     final hasAnySelected = _statusFilters.values.any((v) => v == true);
 
-    // Nếu không có status nào được chọn -> hiển thị tất cả (mặc định)
-    if (!hasAnySelected) {
-      // Reset tất cả về true (chọn tất cả)
-      _statusFilters.updateAll((key, value) => true);
-      if (_isShuffled) {
-        return (List<Flashcard>.from(_displayCards)..shuffle());
+    List<Flashcard> filtered;
+
+    if (!hasAnySelected || _statusFilters.values.every((v) => v == true)) {
+      // Hiển thị tất cả
+      if (!hasAnySelected) {
+        _statusFilters.updateAll((key, value) => true);
       }
-      return _displayCards;
+      filtered = List<Flashcard>.from(_displayCards);
+    } else {
+      // Lọc theo status được chọn
+      final selectedStatuses = _statusFilters.entries
+          .where((entry) => entry.value == true)
+          .map((entry) => entry.key)
+          .toList();
+
+      filtered = _displayCards
+          .where((card) =>
+              card.studyStatus != null &&
+              selectedStatuses.contains(card.studyStatus))
+          .toList();
     }
 
-    // Kiểm tra nếu tất cả đều được chọn -> hiển thị tất cả
-    if (_statusFilters.values.every((v) => v == true)) {
-      if (_isShuffled) {
-        return (List<Flashcard>.from(_displayCards)..shuffle());
-      }
-      return _displayCards;
+    // Nếu đang bật shuffle → trả về list đã xáo (đã lưu), KHÔNG shuffle lại
+    if (_isShuffled && _shuffledCards != null) {
+      // Đảm bảo list shuffled chỉ chứa các card còn trong filtered
+      final filteredIds = filtered.map((c) => c.id).toSet();
+      return _shuffledCards!.where((c) => filteredIds.contains(c.id)).toList();
     }
 
-    // Lọc theo các status được chọn
-    final selectedStatuses = _statusFilters.entries
-        .where((entry) => entry.value == true)
-        .map((entry) => entry.key)
-        .toList();
-
-    final filtered = _displayCards
-        .where((card) =>
-            card.studyStatus != null &&
-            selectedStatuses.contains(card.studyStatus))
-        .toList();
-
-    if (_isShuffled) {
-      return (List<Flashcard>.from(filtered)..shuffle());
-    }
     return filtered;
   }
 
@@ -318,6 +361,15 @@ class _StudyPageState extends ConsumerState<StudyPage> {
     setState(() {
       _isShuffled = value;
       _currentIndex = 0;
+
+      if (value) {
+        // ⭐ Bật shuffle: xáo 1 lần duy nhất, lưu vào _shuffledCards
+        _shuffledCards = List<Flashcard>.from(_displayCards)..shuffle();
+      } else {
+        // ⭐ Tắt shuffle: xóa list đã xáo, quay về thứ tự gốc
+        _shuffledCards = null;
+      }
+
       if (_pageController.hasClients) {
         _pageController.jumpToPage(0);
       }
@@ -4034,51 +4086,74 @@ class _StudyPageState extends ConsumerState<StudyPage> {
     }
   }
 
-  Future<void> _stopTts() async {
-    try {
-      await _flutterTts.stop();
-      setState(() {
-        _isTtsPlaying = false;
-      });
-      ref.read(isTtsPlayingProvider.notifier).state = false;
-      print('⏹️ TTS stopped');
-    } catch (e) {
-      print('❌ Error stopping TTS: $e');
-    }
-  }
-
   Future<void> _speakCard(Flashcard card, String language) async {
-    // Chọn text để phát dựa trên ngôn ngữ
-    String textToSpeak = '';
-    if (!mounted) return;
+    if (_isTtsPlaying) {
+      await _stopTts();
+    }
 
+    // Chọn text theo ngôn ngữ
+    String? textToSpeak;
     switch (language) {
       case 'ja':
-        textToSpeak = card.jpKanji ?? card.jpReading ?? card.vietnamese;
+        textToSpeak = card.jpKanji ?? card.jpReading;
         break;
       case 'en':
-        textToSpeak = card.english ?? card.vietnamese;
+        textToSpeak = card.english;
         break;
       case 'vi':
         textToSpeak = card.vietnamese;
         break;
       case 'zh':
-        textToSpeak = card.cnCharacter ?? card.cnPinyin ?? card.vietnamese;
+        textToSpeak = card.cnCharacter ?? card.cnPinyin;
         break;
       default:
         textToSpeak = card.vietnamese;
     }
 
-    if (textToSpeak.isEmpty) {
-      textToSpeak = card.vietnamese;
+    if (textToSpeak == null || textToSpeak.isEmpty) {
+      print('⚠️ No text to speak for language $language');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ No text available to pronounce'),
+            duration: Duration(seconds: 1),
+          ),
+        );
+      }
+      return;
     }
 
-    // Kiểm tra xem TTS có được bật không
-    final isEnabled = ref.read(ttsEnabledProvider);
-    if (!isEnabled) return;
+    try {
+      if (mounted) setState(() => _isTtsPlaying = true);
 
-    await _speakText(textToSpeak, language);
+      // Set language tương ứng
+      final langCode = _languageCodes[language] ?? 'ja-JP';
+      await _flutterTts.stop(); // dừng cái cũ
+      await _flutterTts.setLanguage(langCode);
+
+      print('🔊 Speaking ($langCode): $textToSpeak');
+      final result = await _flutterTts.speak(textToSpeak);
+      print('🔊 TTS result: $result (1=success, 0=fail)');
+
+      if (result != 1) {
+        // Nếu speak fail, reset state
+        if (mounted) setState(() => _isTtsPlaying = false);
+      }
+    } catch (e) {
+      print('❌ Error speaking: $e');
+      if (mounted) setState(() => _isTtsPlaying = false);
+    }
   }
+
+  Future<void> _stopTts() async {
+  try {
+    await _flutterTts.stop();
+    if (mounted) setState(() => _isTtsPlaying = false);
+    print('⏹️ TTS stopped');
+  } catch (e) {
+    print('❌ Error stopping TTS: $e');
+  }
+}
 
   void _showTtsSettings() {
     final settings = ref.read(ttsProvider);
